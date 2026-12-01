@@ -1,0 +1,365 @@
+function CropHealthMonitor()
+
+% CropHealthMonitor — Drone-Based Multispectral Crop Health & NDVI Tool
+
+%   Step 1 - Click "Browse File" next to NIR  -> select B08 .tiff
+%   Step 2 - Click "Browse File" next to Red  -> select B04 .tiff
+%   Step 3 - Click "Show RGB"
+%   Step 4 - Click "Calculate NDVI"
+%   Step 5 - Drag threshold slider to adjust classification live
+%   Step 6 - Click "Export Results" to save CSV + PNG
+
+    %% State
+    S.nir    = [];
+    S.red    = [];
+    S.ndvi   = [];
+    S.cls    = [];
+    S.thresh = 0.16;
+
+    %% Colours
+    BG  = [0.10, 0.10, 0.12];
+    PAN = [0.15, 0.15, 0.18];
+    FG  = [0.88, 0.88, 0.88];
+    BTN = [0.20, 0.20, 0.25];
+
+    %% Figure
+    fig = uifigure( ...
+        'Name',     'Crop Health Monitor  |  NDVI Estimator v2.O', ...
+        'Position', [20, 30, 1500, 860], ...
+        'Color',    BG);
+
+    %% Title
+    uilabel(fig, 'Text', '  Crop Health Monitor  --  NDVI Estimator (NES) v2.0', ...
+        'Position',[0,824,1500,34], 'FontSize',14, 'FontWeight','bold', ...
+        'FontColor',[0.92,0.85,0.25], 'BackgroundColor',[0.07,0.07,0.09]);
+
+    %% Three image panels
+    iW=450; iH=530; gap=18; iY=270;
+    x1=10; x2=x1+iW+gap; x3=x2+iW+gap;
+
+    function [ax,hb] = imgPanel(xp,stpTxt,btnTxt,cb)
+        p = uipanel(fig,'Position',[xp,iY,iW,iH], ...
+            'BackgroundColor',[0.07,0.07,0.09],'ForegroundColor',[0.40,0.40,0.45]);
+        uilabel(p,'Text',stpTxt,'Position',[6,iH-26,iW-120,22], ...
+            'FontSize',9.5,'FontColor',[0.55,0.55,0.60], ...
+            'BackgroundColor',[0.07,0.07,0.09]);
+        hb = uibutton(p,'push','Text',btnTxt, ...
+            'Position',[iW-112,iH-28,108,24],'FontSize',9,'FontWeight','bold', ...
+            'BackgroundColor',BTN,'FontColor',FG,'ButtonPushedFcn',cb);
+        ax = uiaxes(p,'Position',[2,2,iW-4,iH-36], ...
+            'Color',[0.05,0.05,0.07],'XColor',[0.28,0.28,0.32], ...
+            'YColor',[0.28,0.28,0.32],'XTickLabel',{},'YTickLabel',{});
+    end
+
+    [axRGB,  ~] = imgPanel(x1,'(Step2):  Composite  (RGB = NIR, R, G)', ...
+                           'Show RGB',        @(~,~)showRGB());
+    [axNDVI, ~] = imgPanel(x2,'(Step3):  NDVI = (NIR-R)/(NIR+R)', ...
+                           'Calculate NDVI',  @(~,~)calcNDVI());
+    [axCLS,  ~] = imgPanel(x3,'(Step4):  Set Threshold Value', ...
+                           '',                @(~,~)[]);
+
+    %% Bottom left: Browse + options
+    browseP = uipanel(fig,'Title','  Images','Position',[x1,8,440,255], ...
+        'BackgroundColor',PAN,'ForegroundColor',FG,'FontSize',11,'FontWeight','bold');
+
+    uilabel(browseP,'Text','NIR:','Position',[8,182,38,22], ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    nirLbl = uilabel(browseP,'Text','No file selected', ...
+        'Position',[50,182,288,22],'FontColor',[0.50,0.50,0.55],'BackgroundColor',PAN);
+    uibutton(browseP,'push','Text','Browse File','Position',[344,180,84,26], ...
+        'BackgroundColor',BTN,'FontColor',FG,'ButtonPushedFcn',@(~,~)browseNIR());
+
+    uilabel(browseP,'Text','Red: ','Position',[8,142,38,22], ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    redLbl = uilabel(browseP,'Text','No file selected', ...
+        'Position',[50,142,288,22],'FontColor',[0.50,0.50,0.55],'BackgroundColor',PAN);
+    uibutton(browseP,'push','Text','Browse File','Position',[344,140,84,26], ...
+        'BackgroundColor',BTN,'FontColor',FG,'ButtonPushedFcn',@(~,~)browseRed());
+
+    uilabel(browseP,'Text','------ or ------', ...
+        'Position',[120,108,200,20],'FontColor',[0.40,0.40,0.45], ...
+        'BackgroundColor',PAN,'HorizontalAlignment','center');
+
+    uibutton(browseP,'push','Text','  Use Sample Data  (no real images needed)', ...
+        'Position',[8,78,420,26],'BackgroundColor',[0.16,0.36,0.16], ...
+        'FontColor','white','FontSize',10,'FontWeight','bold', ...
+        'ButtonPushedFcn',@(~,~)useSampleData());
+
+    uilabel(browseP,'Text','Classification:','Position',[8,42,115,22], ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    classDD = uidropdown(browseP,'Items',{'Threshold','K-Means','Otsu'}, ...
+        'Value','Threshold','Position',[126,42,180,24], ...
+        'BackgroundColor',[0.20,0.20,0.24]);
+
+    uilabel(browseP,'Text','Filter:','Position',[8,10,115,22], ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    filterDD = uidropdown(browseP,'Items',{'None','Gaussian','Median','Wiener'}, ...
+        'Value','Gaussian','Position',[126,10,180,24], ...
+        'BackgroundColor',[0.20,0.20,0.24]);
+
+    %% Bottom middle: NDVI values
+    ndviP = uipanel(fig,'Title','  NDVI Value','Position',[468,8,320,255], ...
+        'BackgroundColor',PAN,'ForegroundColor',FG,'FontSize',11,'FontWeight','bold');
+
+    uilabel(ndviP,'Text','Maximum:','Position',[20,175,100,24],'FontSize',12, ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    maxLbl = uilabel(ndviP,'Text','---','Position',[130,175,160,24], ...
+        'FontSize',13,'FontWeight','bold','FontColor',[0.95,0.28,0.18],'BackgroundColor',PAN);
+
+    uilabel(ndviP,'Text','Minimum:','Position',[20,130,100,24],'FontSize',12, ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    minLbl = uilabel(ndviP,'Text','---','Position',[130,130,160,24], ...
+        'FontSize',13,'FontWeight','bold','FontColor',[0.25,0.52,0.95],'BackgroundColor',PAN);
+
+    uilabel(ndviP,'Text','Mean:','Position',[20,85,100,24],'FontSize',12, ...
+        'FontColor',FG,'BackgroundColor',PAN);
+    meanLbl = uilabel(ndviP,'Text','---','Position',[130,85,160,24], ...
+        'FontSize',13,'FontWeight','bold','FontColor',[0.28,0.88,0.38],'BackgroundColor',PAN);
+
+    uibutton(ndviP,'push','Text','  Export Results  (CSV + PNG)', ...
+        'Position',[10,12,296,38],'BackgroundColor',[0.42,0.12,0.12], ...
+        'FontColor','white','FontSize',10,'FontWeight','bold', ...
+        'ButtonPushedFcn',@(~,~)exportResults());
+
+    %% Bottom right: Threshold + Stats
+    thrP = uipanel(fig,'Title','  Threshold Control  &  Statistics', ...
+        'Position',[806,8,682,255],'BackgroundColor',PAN, ...
+        'ForegroundColor',FG,'FontSize',11,'FontWeight','bold');
+
+    uilabel(thrP,'Text','Current threshold value =','Position',[8,200,190,22], ...
+        'FontSize',11,'FontColor',FG,'BackgroundColor',PAN);
+    thrValLbl = uilabel(thrP,'Text',sprintf('%.2f',S.thresh), ...
+        'Position',[205,200,80,22],'FontSize',12,'FontWeight','bold', ...
+        'FontColor',[0.22,0.92,0.32],'BackgroundColor',PAN);
+
+    uislider(thrP,'Limits',[-1,1],'Value',S.thresh, ...
+        'Position',[10,178,655,3],'MajorTicks',[-1,-0.5,0,0.5,1], ...
+        'FontColor',FG,'ValueChangedFcn',@(s,~)updateThresh(s));
+
+    statsTA = uitextarea(thrP,'Position',[8,8,660,162], ...
+        'Value',{'  Run pipeline to see statistics ...'}, ...
+        'BackgroundColor',[0.07,0.08,0.10],'FontColor',[0.72,0.94,0.72], ...
+        'FontSize',11,'Editable','off');
+
+    %% Status bar
+    statusLbl = uilabel(fig, ...
+        'Text','  Ready -- Browse files or click "Use Sample Data"', ...
+        'Position',[0,820,1500,22],'FontSize',10, ...
+        'FontColor',[0.38,0.90,0.38],'BackgroundColor',[0.07,0.07,0.09]);
+
+    
+    %%  CALLBACKS
+   
+
+    function browseNIR()
+        [f,p] = uigetfile({'*.tif;*.tiff;*.jp2;*.png;*.jpg','Image Files'}, ...
+                          'Select NIR Band  (B08)');
+        if isequal(f,0), return; end
+        S.nir = loadBand(fullfile(p,f));
+        nirLbl.Text = f;
+        setStatus('NIR loaded. Now browse Red band.','ok');
+    end
+
+    function browseRed()
+        [f,p] = uigetfile({'*.tif;*.tiff;*.jp2;*.png;*.jpg','Image Files'}, ...
+                          'Select Red Band  (B04)');
+        if isequal(f,0), return; end
+        S.red = loadBand(fullfile(p,f));
+        redLbl.Text = f;
+        setStatus('Red loaded. Click "Show RGB".','ok');
+    end
+
+    function useSampleData()
+        setStatus('Generating synthetic crop field ...','info'); drawnow;
+        [S.nir, S.red] = syntheticField(400,400);
+        nirLbl.Text = '[Synthetic NIR band]';
+        redLbl.Text = '[Synthetic Red band]';
+        setStatus('Sample data ready. Click "Show RGB" then "Calculate NDVI".','ok');
+    end
+
+    function showRGB()
+        if isempty(S.nir)||isempty(S.red)
+            setStatus('Load data first!','err'); return;
+        end
+        rgb = cat(3, normalizeImg(S.nir), normalizeImg(S.red), ...
+                     normalizeImg(S.red)*0.35);
+        imshow(rgb,'Parent',axRGB);
+        title(axRGB,'Composite (RGB = NIR, R, G)', ...
+            'Color',[0.85,0.85,0.85],'FontSize',10);
+        setStatus('RGB composite shown. Click "Calculate NDVI".','ok');
+    end
+
+    function calcNDVI()
+        if isempty(S.nir)||isempty(S.red)
+            setStatus('Load data first!','err'); return;
+        end
+        setStatus('Computing NDVI ...','info'); drawnow;
+        nir    = applyFilter(S.nir, filterDD.Value);
+        red    = applyFilter(S.red, filterDD.Value);
+        S.ndvi = max(-1, min(1, (nir-red)./(nir+red+1e-9)));
+
+        imagesc(axNDVI, S.ndvi, [-1,1]);
+        colormap(axNDVI, gray);
+        colorbar(axNDVI,'Color',[0.55,0.55,0.60]);
+        title(axNDVI,'NDVI Map','Color',[0.85,0.85,0.85],'FontSize',10);
+        axis(axNDVI,'image');
+        axNDVI.XTickLabel={};  axNDVI.YTickLabel={};
+
+        v = S.ndvi(~isnan(S.ndvi));
+        maxLbl.Text  = sprintf('%.5f', max(v));
+        minLbl.Text  = sprintf('%.5f', min(v));
+        meanLbl.Text = sprintf('%.5f', mean(v));
+
+        classify();
+        setStatus('NDVI done. Drag threshold slider to adjust classification.','ok');
+    end
+
+    function updateThresh(sld)
+        S.thresh = round(sld.Value*100)/100;
+        thrValLbl.Text = sprintf('%.2f', S.thresh);
+        if ~isempty(S.ndvi), classify(); end
+    end
+
+    function classify()
+        if isempty(S.ndvi), return; end
+        T = S.thresh;
+        switch classDD.Value
+            case 'Threshold'
+                c = zeros(size(S.ndvi));
+                c(S.ndvi <  T-0.20)                    = 1;
+                c(S.ndvi >= T-0.20 & S.ndvi < T)       = 2;
+                c(S.ndvi >= T      & S.ndvi < T+0.20)  = 3;
+                c(S.ndvi >= T+0.20)                     = 4;
+            case 'K-Means'
+                flat=S.ndvi(:); valid=~isnan(flat);
+                [i4,C]=kmeans(flat(valid),4,'Replicates',3,'MaxIter',200);
+                [~,ord]=sort(C); rnk=zeros(4,1); rnk(ord)=1:4;
+                c=zeros(size(S.ndvi)); c(valid)=rnk(i4);
+            case 'Otsu'
+                vv=S.ndvi(~isnan(S.ndvi));
+                lo=min(vv); hi=max(vv);
+                norm=(S.ndvi-lo)/(hi-lo+1e-9);
+                T3=multithresh(norm(~isnan(norm)),3);
+                c=double(imquantize(norm,T3));
+        end
+        S.cls = c;
+
+        hcmap=[0.10,0.10,0.12; 0.90,0.18,0.12; 0.98,0.80,0.10;
+               0.10,0.85,0.20; 0.05,0.40,0.10];
+        imagesc(axCLS, c, [0,4]); colormap(axCLS, hcmap);
+        cb=colorbar(axCLS); cb.Ticks=0:4;
+        cb.TickLabels={'BG','Stressed','Moderate','Healthy','V.Healthy'};
+        cb.Color=[0.60,0.60,0.65];
+        title(axCLS,['Classification  (' classDD.Value ')'], ...
+            'Color',[0.85,0.85,0.85],'FontSize',10);
+        axis(axCLS,'image'); axCLS.XTickLabel={}; axCLS.YTickLabel={};
+        statsTA.Value = buildStats(c, S.ndvi, classDD.Value, T);
+    end
+
+    function exportResults()
+        if isempty(S.cls), setStatus('Run NDVI first!','err'); return; end
+        [fname,fpath]=uiputfile({'*.csv','CSV'},'Save Report','crop_health_report.csv');
+        if isequal(fname,0), return; end
+
+        v=S.ndvi(~isnan(S.ndvi)); total=max(1,sum(S.cls(:)>0));
+        pcts=100*[sum(S.cls(:)==1),sum(S.cls(:)==2), ...
+                  sum(S.cls(:)==3),sum(S.cls(:)==4)]/total;
+        labs={'Stressed','Moderate','Healthy','Very Healthy'};
+
+        fid=fopen(fullfile(fpath,fname),'w');
+        fprintf(fid,'Crop Health Report\nGenerated,%s\nMethod,%s\nThreshold,%.4f\n', ...
+            datestr(now),classDD.Value,S.thresh);
+        fprintf(fid,'\nNDVI Statistics\nMax,%.5f\nMin,%.5f\nMean,%.5f\nStd,%.5f\n', ...
+            max(v),min(v),mean(v),std(v));
+        fprintf(fid,'\nHealth Zone,Pixels,Percentage\n');
+        for i=1:4, fprintf(fid,'%s,%d,%.2f\n',labs{i},sum(S.cls(:)==i),pcts(i)); end
+        fclose(fid);
+
+        [~,base]=fileparts(fname); pngPath=fullfile(fpath,[base '_map.png']);
+        hf=figure('Visible','off','Position',[0,0,900,700],'Color','k');
+        hcmap=[0.10,0.10,0.12;0.90,0.18,0.12;0.98,0.80,0.10;0.10,0.85,0.20;0.05,0.40,0.10];
+        imagesc(S.cls,[0,4]); colormap(hcmap);
+        cb2=colorbar; cb2.Ticks=0:4;
+        cb2.TickLabels={'BG','Stressed','Moderate','Healthy','V.Healthy'};
+        title('Crop Health Classification Map','Color','w','FontSize',14);
+        axis image off; saveas(hf,pngPath); close(hf);
+        setStatus(['Exported: ' fname '  +  ' base '_map.png'],'ok');
+    end
+
+    function setStatus(msg,kind)
+        c=struct('ok',[0.32,0.90,0.32],'err',[1,0.28,0.28],'info',[0.32,0.70,1]);
+        if isfield(c,kind), statusLbl.FontColor=c.(kind); end
+        statusLbl.Text=['  ' msg]; drawnow;
+    end
+
+end 
+
+
+
+%%  HELPER FUNCTIONS  
+
+
+function band = loadBand(filepath)
+    raw = imread(filepath);
+    if size(raw,3)>1, raw=raw(:,:,1); end
+    band = double(raw);
+    if max(band(:)) > 1
+        if max(band(:)) > 1000
+            band = band / 10000;   % Sentinel-2 16-bit scale factor
+        else
+            band = band / max(band(:));
+        end
+    end
+    band = max(0, min(1, band));
+end
+
+function out = normalizeImg(img)
+    lo=min(img(:)); hi=max(img(:));
+    if hi==lo, out=zeros(size(img)); return; end
+    out=(img-lo)/(hi-lo);
+end
+
+function out = applyFilter(img, ftype)
+    switch ftype
+        case 'Gaussian'
+            h=fspecial('gaussian',[5,5],1.5); out=imfilter(img,h,'replicate');
+        case 'Median'
+            out=medfilt2(img,[3,3]);
+        case 'Wiener'
+            out=wiener2(img,[5,5]);
+        otherwise
+            out=img;
+    end
+end
+
+function [nir,red] = syntheticField(rows,cols)
+    [X,Y]=meshgrid(linspace(0,1,cols),linspace(0,1,rows)); rng(42);
+    base=0.55+0.25*sin(3.5*pi*X).*cos(2.5*pi*Y)+0.15*cos(5*pi*X.*Y);
+    s1=0.55*exp(-((X-.18).^2+(Y-.25).^2)/.012);
+    s2=0.45*exp(-((X-.72).^2+(Y-.68).^2)/.009);
+    s3=0.50*exp(-((X-.50).^2+(Y-.12).^2)/.007);
+    s4=0.35*exp(-((X-.85).^2+(Y-.35).^2)/.006);
+    hz=0.30*exp(-((X-.50).^2+(Y-.55).^2)/.035);
+    nir=base+hz-0.4*s1-0.35*s2-0.30*s3-0.25*s4+0.04*randn(rows,cols);
+    red=0.55-0.38*base-hz+0.40*s1+0.35*s2+0.30*s3+0.22*s4+0.04*randn(rows,cols);
+    h=fspecial('gaussian',[9,9],2.5);
+    nir=max(0.01,min(0.99,imfilter(nir,h,'replicate')));
+    red=max(0.01,min(0.99,imfilter(red,h,'replicate')));
+end
+
+function lines = buildStats(cls, ndvi, method, thresh)
+    v=ndvi(~isnan(ndvi)); total=max(1,sum(cls(:)>0));
+    p=100*[sum(cls(:)==1),sum(cls(:)==2),sum(cls(:)==3),sum(cls(:)==4)]/total;
+    sep='--------------------------------------------------';
+    lines={sep, ...
+        sprintf('  Method: %s   |   Threshold: %.2f', method, thresh), sep, ...
+        sprintf('  NDVI Max  : %+.5f', max(v)), ...
+        sprintf('  NDVI Min  : %+.5f', min(v)), ...
+        sprintf('  NDVI Mean : %+.5f', mean(v)), ...
+        sprintf('  NDVI Std  :  %.5f', std(v)), sep, ...
+        '  Health Zone Coverage:', ...
+        sprintf('  Stressed     : %5.1f%%  (%d px)', p(1), sum(cls(:)==1)), ...
+        sprintf('  Moderate     : %5.1f%%  (%d px)', p(2), sum(cls(:)==2)), ...
+        sprintf('  Healthy      : %5.1f%%  (%d px)', p(3), sum(cls(:)==3)), ...
+        sprintf('  Very Healthy : %5.1f%%  (%d px)', p(4), sum(cls(:)==4)), sep};
+end
